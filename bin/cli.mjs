@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 
 import { exchangeForAppToken, requestOidcToken, revokeAppToken } from "../src/apptoken.mjs";
 import { brandingFromEnv } from "../src/branding.mjs";
+import { checkSetDigest } from "../src/criteria.mjs";
 import {
   closeAggregate,
   createAggregate,
@@ -34,7 +35,7 @@ import {
 import { readIgnorePathspecs } from "../src/ignore.mjs";
 import { DEFAULT_LOCAL_PROVIDER, positiveInteger, runChecks } from "../src/local.mjs";
 import { parseBoolean, policyForRun, validateChecksDir } from "../src/options.mjs";
-import { DEDUP_SCHEMA, RESOLUTION_SCHEMA, RESULT_SCHEMA, checkSetDigest } from "../src/parse.mjs";
+import { DEDUP_SCHEMA, RESOLUTION_SCHEMA, RESULT_SCHEMA } from "../src/parse.mjs";
 import {
   fetchAuthEnv,
   preparePullRequest,

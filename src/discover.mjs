@@ -10,9 +10,173 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { WEAVE_POLICY, buildMatrix, isCheckFile } from "./parse.mjs";
+import { validateFileGlob } from "./file-glob.mjs";
+import {
+  DEFAULT_DOC_FILES,
+  SLUG_PATTERN,
+  SUPPORTED_INTELLIGENCE,
+  WEAVE_POLICY,
+  isCheckFile,
+  modelForIntelligence,
+  slugFromPath,
+} from "./parse.mjs";
 
 export const DEFAULT_CHECKS_DIR = ".weave-checks";
+
+const FRONTMATTER = /^---\n([\s\S]*?)\n---\n?/;
+
+// Frontmatter is a deliberately small line-oriented metadata format, not a
+// general YAML parser: name, description, and intelligence are single-line
+// plain scalars. Quotes, comments, collections, tags, and block scalars are
+// rejected rather than being accepted with YAML semantics the parser does not
+// implement. This keeps the package dependency-free without silently
+// misreading valid-but-unsupported YAML.
+// Keys the contract permits in a check's frontmatter. Anything else is
+// rejected so a misspelled or made-up field fails discovery loudly.
+const FRONTMATTER_KEYS = new Set(["name", "description", "intelligence", "files"]);
+
+function parseFrontmatter(text) {
+  const match = FRONTMATTER.exec(text);
+  if (match === null) {
+    throw new Error("missing frontmatter block (file must start with ---)");
+  }
+
+  const fields = new Map();
+  for (const rawLine of match[1].split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") {
+      continue;
+    }
+    const separator = line.indexOf(":");
+    if (separator === -1) {
+      throw new Error(`malformed frontmatter line: ${rawLine}`);
+    }
+    const key = line.slice(0, separator).trim();
+    const value = line.slice(separator + 1).trim();
+    if (key === "") {
+      throw new Error(`malformed frontmatter line: ${rawLine}`);
+    }
+    if (!FRONTMATTER_KEYS.has(key)) {
+      throw new Error(
+        `unknown frontmatter key "${key}" (allowed: ${[...FRONTMATTER_KEYS].sort().join(", ")})`,
+      );
+    }
+    if (
+      (key === "files" ? /^["']/.test(value) : /^["'[{>|&*!%@`]/.test(value)) ||
+      /(?:^|\s)#/.test(value)
+    ) {
+      throw new Error(
+        `${rawLine}: frontmatter values must be unquoted single-line scalars without comments or YAML structures`,
+      );
+    }
+    if (fields.has(key)) {
+      throw new Error(`duplicate frontmatter key: ${key}`);
+    }
+    fields.set(key, value);
+  }
+
+  return { fields, body: text.slice(match[0].length) };
+}
+
+// Parses one check file into a matrix entry. Throws with the offending path so
+// a bad check fails discovery loudly instead of being skipped.
+//
+// The source frontmatter has one tier field, `intelligence`. The normalized
+// entry carries `model` (its rolling CLI alias) and `cluster` (the same tier,
+// for Router routing) so the runner and provider boundary stay explicit.
+export function parseCheckFile(text, filePath, policy = WEAVE_POLICY) {
+  let parsed;
+  try {
+    parsed = parseFrontmatter(text);
+  } catch (err) {
+    throw new Error(`${filePath}: ${err.message}`);
+  }
+
+  const slug = slugFromPath(filePath);
+  if (!SLUG_PATTERN.test(slug)) {
+    throw new Error(
+      `${filePath}: check file name "${slug}" must use only lowercase letters, digits, and hyphens`,
+    );
+  }
+
+  const { fields, body } = parsed;
+  for (const key of ["name", "description", "intelligence"]) {
+    const value = fields.get(key);
+    if (value === undefined || value === "") {
+      throw new Error(`${filePath}: frontmatter is missing required key "${key}"`);
+    }
+  }
+
+  const intelligence = fields.get("intelligence");
+  const allowed = policy.allowedIntelligence ?? SUPPORTED_INTELLIGENCE;
+  if (!SUPPORTED_INTELLIGENCE.has(intelligence) || !allowed.has(intelligence)) {
+    throw new Error(
+      `${filePath}: unsupported intelligence "${intelligence}" (allowed: ${[...allowed].sort().join(", ")})`,
+    );
+  }
+
+  const files = fields.get("files");
+  if (files !== undefined) {
+    try {
+      validateFileGlob(files);
+    } catch (error) {
+      throw new Error(`${filePath}: invalid files glob: ${error.message}`);
+    }
+  }
+
+  if (body.trim() === "") {
+    throw new Error(`${filePath}: check body is empty`);
+  }
+
+  return {
+    slug,
+    name: fields.get("name"),
+    description: fields.get("description"),
+    intelligence,
+    ...(files === undefined ? {} : { files }),
+    model: modelForIntelligence(intelligence),
+    cluster: intelligence,
+    path: filePath,
+    body,
+  };
+}
+
+// Builds the job matrix. Display names must be unique: the check-run name is
+// derived from them, and two runs sharing a name would overwrite each other's
+// status on the PR.
+export function buildMatrix(files, policy = WEAVE_POLICY) {
+  const checks = files
+    .filter(file => isCheckFile(file.path, policy.docFiles ?? DEFAULT_DOC_FILES))
+    .map(file => ({
+      ...parseCheckFile(file.text, file.path, policy),
+      ...(file.criteriaPath === undefined ? {} : { criteriaPath: file.criteriaPath }),
+    }))
+    .sort((a, b) =>
+      a.slug < b.slug ? -1
+      : a.slug > b.slug ? 1
+      : 0,
+    );
+
+  const seenNames = new Map();
+  const seenSlugs = new Map();
+  for (const check of checks) {
+    const existingName = seenNames.get(check.name);
+    if (existingName !== undefined) {
+      throw new Error(`duplicate check name "${check.name}" in ${existingName} and ${check.path}`);
+    }
+    seenNames.set(check.name, check.path);
+
+    const existingSlug = seenSlugs.get(check.slug);
+    if (existingSlug !== undefined) {
+      throw new Error(`duplicate check slug "${check.slug}" in ${existingSlug} and ${check.path}`);
+    }
+    seenSlugs.set(check.slug, check.path);
+  }
+
+  // `body` is read from disk by the runner, not carried through the matrix --
+  // GitHub caps matrix payload size and check bodies are large.
+  return checks.map(({ body: _body, ...entry }) => entry);
+}
 
 function checkFiles(
   checksDir,

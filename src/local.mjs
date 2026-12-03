@@ -38,15 +38,10 @@ import { pathToFileURL } from "node:url";
 import { OUTCOME, RESULT_SCHEMA, parseAddedLines, publicOutcome } from "./parse.mjs";
 import { filterDiffByGlob } from "./file-glob.mjs";
 import { PROVIDER, createProvider, parseProviderEnv } from "./provider.mjs";
-import {
-  evaluateCheck,
-  formatDuration,
-  formatUsd,
-  resultPath,
-  runPool,
-  totalCost,
-  totalDuration,
-} from "./runner.mjs";
+import { formatDuration, formatUsd, totalCost, totalDuration } from "./metrics.mjs";
+import { evaluateCheck, resultPath, runPool } from "./runner.mjs";
+
+export { PROVIDER, createProvider, parseProviderEnv } from "./provider.mjs";
 
 const DEFAULT_PARALLEL = 4;
 

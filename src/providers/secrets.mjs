@@ -22,3 +22,28 @@ export const COORDINATOR_ONLY_ENV = Object.freeze([
   "WEAVE_ROUTER_KEY",
   "WEAVE_API_KEY",
 ]);
+
+export const PROMPT_INITIATOR_ENV = "WEAVE_PROMPT_INITIATOR";
+export const AUTOMATION_PROMPT_INITIATOR = "automation";
+
+// Scrub coordinator-only secrets from both input sources. Windows treats
+// environment names case-insensitively, so compare canonical names.
+const COORDINATOR_ONLY_NAMES = new Set([...COORDINATOR_ONLY_ENV, PROMPT_INITIATOR_ENV]);
+
+export function childEnvironment({ baseEnv, dropEnv = [], providerEnv = {} }) {
+  const inheritedDrops = new Set([
+    ...COORDINATOR_ONLY_NAMES,
+    ...dropEnv.map(name => name.toUpperCase()),
+  ]);
+  return {
+    ...Object.fromEntries(
+      Object.entries(baseEnv).filter(([name]) => !inheritedDrops.has(name.toUpperCase())),
+    ),
+    ...Object.fromEntries(
+      Object.entries(providerEnv).filter(
+        ([name]) => !COORDINATOR_ONLY_NAMES.has(name.toUpperCase()),
+      ),
+    ),
+    [PROMPT_INITIATOR_ENV]: AUTOMATION_PROMPT_INITIATOR,
+  };
+}

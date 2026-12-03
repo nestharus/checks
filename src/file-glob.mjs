@@ -4,68 +4,106 @@
 // across path separators, `?` matches one non-separator character, and
 // `[abc]`/`[!abc]` match one character. Paths and patterns use `/` separators.
 
-function escapeRegex(character) {
-  return character.replace(/[|\\{}()[\]^$+?.]/g, "\\$&");
-}
-
-export function validateFileGlob(pattern) {
+function tokenize(pattern) {
   if (typeof pattern !== "string" || pattern.trim() === "") {
     throw new Error("files must be a non-empty glob pattern");
   }
-  if (pattern.startsWith("/") || pattern.includes("\\")) {
+  if (pattern.startsWith("/") || /^[A-Za-z]:/.test(pattern) || /[\\\0]/.test(pattern)) {
     throw new Error("files glob must be repository-relative and use forward slashes");
   }
   if (pattern.split("/").includes("..")) {
     throw new Error("files glob must not escape the repository root");
   }
-  let bracketStart = -1;
+
+  const tokens = [];
   for (let index = 0; index < pattern.length; index += 1) {
-    if (pattern[index] === "[") {
-      if (bracketStart !== -1) throw new Error("files glob has an unclosed character class");
-      bracketStart = index;
-    } else if (pattern[index] === "]") {
-      if (bracketStart === -1) throw new Error("files glob has an unmatched ]");
-      const contents = pattern.slice(bracketStart + 1, index);
-      if (contents === "" || contents === "!") {
-        throw new Error("files glob has an empty character class");
+    const character = pattern[index];
+    if (character === "*") {
+      if (pattern[index + 1] !== "*") {
+        tokens.push({ type: "star" });
+      } else if (pattern[index + 2] === "/") {
+        tokens.push({ type: "directories" });
+        index += 2;
+      } else {
+        tokens.push({ type: "recursive" });
+        index += 1;
       }
-      bracketStart = -1;
+    } else if (character === "?") {
+      tokens.push({ type: "character" });
+    } else if (character === "[") {
+      const close = pattern.indexOf("]", index + 1);
+      const contents = pattern.slice(index + 1, close === -1 ? undefined : close);
+      if (close === -1 || contents.includes("[")) {
+        throw new Error("files glob has an unclosed character class");
+      }
+      const negated = contents.startsWith("!");
+      const members = negated ? contents.slice(1) : contents;
+      if (members === "") throw new Error("files glob has an empty character class");
+      if (members.includes("/")) throw new Error("files glob character classes cannot include /");
+      try {
+        const matcher = new RegExp(
+          "[" + (negated ? "^" : "") + members.replaceAll("^", "\\^") + "]",
+        );
+        tokens.push({ type: "class", matcher });
+      } catch {
+        throw new Error("files glob has an invalid character range");
+      }
+      index = close;
+    } else if (character === "]") {
+      throw new Error("files glob has an unmatched ]");
+    } else {
+      tokens.push({ type: "literal", character });
     }
   }
-  if (bracketStart !== -1) throw new Error("files glob has an unclosed character class");
+  return tokens;
+}
+
+export function validateFileGlob(pattern) {
+  tokenize(pattern);
   return pattern;
 }
 
 export function compileFileGlob(pattern) {
-  validateFileGlob(pattern);
-  let source = "^";
-  for (let index = 0; index < pattern.length; index += 1) {
-    const character = pattern[index];
-    if (character === "*") {
-      if (pattern[index + 1] === "*") {
-        index += 1;
-        if (pattern[index + 1] === "/") {
-          index += 1;
-          source += "(?:.*/)?";
-        } else {
-          source += ".*";
+  const tokens = tokenize(pattern);
+
+  // Evaluate suffix matches from right to left. Each token examines each path
+  // position once, including after a wildcard, so matching never backtracks.
+  return {
+    test(filePath) {
+      let next = new Uint8Array(filePath.length + 1);
+      let current = new Uint8Array(next.length);
+      next[filePath.length] = 1;
+      for (let tokenIndex = tokens.length - 1; tokenIndex >= 0; tokenIndex -= 1) {
+        const { type, character, matcher } = tokens[tokenIndex];
+        const wildcard = type === "star" || type === "recursive" || type === "directories";
+        current[filePath.length] = wildcard ? next[filePath.length] : 0;
+        let directoryMatch = false;
+        for (let index = filePath.length - 1; index >= 0; index -= 1) {
+          const value = filePath[index];
+          switch (type) {
+            case "star":
+            case "recursive":
+              current[index] =
+                next[index] || ((type === "recursive" || value !== "/") && current[index + 1]);
+              break;
+            case "directories":
+              directoryMatch ||= value === "/" && next[index + 1] === 1;
+              current[index] = next[index] || directoryMatch;
+              break;
+            case "character":
+            case "class":
+              current[index] =
+                next[index + 1] && value !== "/" && (matcher === undefined || matcher.test(value));
+              break;
+            default:
+              current[index] = next[index + 1] && value === character;
+          }
         }
-      } else {
-        source += "[^/]*";
+        [next, current] = [current, next];
       }
-    } else if (character === "?") {
-      source += "[^/]";
-    } else if (character === "[") {
-      const close = pattern.indexOf("]", index + 1);
-      let chars = pattern.slice(index + 1, close);
-      if (chars.startsWith("!")) chars = `^${chars.slice(1)}`;
-      source += `[${chars.replaceAll("\\", "\\\\")}]`;
-      index = close;
-    } else {
-      source += escapeRegex(character);
-    }
-  }
-  return new RegExp(`${source}$`);
+      return next[0] === 1;
+    },
+  };
 }
 
 export function matchesFileGlob(filePath, pattern) {

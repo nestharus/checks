@@ -17,6 +17,12 @@
 
 import { anthropicProvider } from "./providers/anthropic.mjs";
 import { inheritProvider } from "./providers/inherit.mjs";
+
+export {
+  childEnvironment,
+  PROMPT_INITIATOR_ENV,
+  AUTOMATION_PROMPT_INITIATOR,
+} from "./providers/secrets.mjs";
 import { ROUTER_KEY_ENV, ROUTER_URL_ENV, weaveRouterProvider } from "./providers/weave-router.mjs";
 
 export const PROVIDER = Object.freeze({
@@ -27,9 +33,6 @@ export const PROVIDER = Object.freeze({
 
 // Tells hooks in the caller's Claude Code setup that this session is an
 // automated check, not a person at a prompt.
-export const PROMPT_INITIATOR_ENV = "WEAVE_PROMPT_INITIATOR";
-export const AUTOMATION_PROMPT_INITIATOR = "automation";
-
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // Parses `KEY=VALUE` lines (the action's `provider-env` input) into an env
@@ -44,7 +47,7 @@ export function parseProviderEnv(text) {
     const separator = rawLine.indexOf("=");
     const key = separator === -1 ? "" : rawLine.slice(0, separator).trim();
     if (!ENV_NAME.test(key)) {
-      throw new Error(`provider-env line is not KEY=VALUE: ${JSON.stringify(rawLine)}`);
+      throw new Error("provider-env line is not KEY=VALUE");
     }
     const value = rawLine.slice(separator + 1);
     env[key] = Object.hasOwn(env, key) ? `${env[key]}\n${value}` : value;
@@ -79,28 +82,4 @@ export function createProvider(name, { env = {}, providerEnv = {} } = {}) {
         `unknown provider "${name}" (expected one of: ${Object.values(PROVIDER).join(", ")})`,
       );
   }
-}
-
-// Env construction for one CLI child, in the one order that is safe:
-//
-//   1. start from the inherited environment,
-//   2. remove every dropEnv name (provider secrets, caller overrides),
-//   3. overlay the provider's env,
-//   4. set the automation initiator last, so nothing can unset it.
-//
-// Dropping before overlaying is what lets a provider both scrub an inherited
-// variable and set its own value for the same name (Weave Router drops the
-// runner's ANTHROPIC_* credentials and supplies its placeholder key). A spawn
-// env value of `undefined` would also omit a variable, but deleting keeps the
-// returned object honest for tests.
-export function childEnvironment({ baseEnv, dropEnv = [], providerEnv = {} }) {
-  const env = { ...baseEnv };
-  for (const name of dropEnv) {
-    delete env[name];
-  }
-  return {
-    ...env,
-    ...providerEnv,
-    [PROMPT_INITIATOR_ENV]: AUTOMATION_PROMPT_INITIATOR,
-  };
 }

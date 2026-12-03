@@ -18,12 +18,12 @@
 //
 // Dependency-free ESM by the same rule as parse.mjs/history.mjs: `node
 // runner.mjs` needs no install step. It imports parse.mjs and streamsplit.mjs
-// (verdict + transcript parsing) and provider.mjs's env helper only. It must
+// for verdict and transcript parsing. It must
 // never import history.mjs, which is review-thread state and therefore
 // GitHub-only, nor a concrete provider: the caller picks one and passes it in.
 
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
@@ -32,6 +32,7 @@ import {
   INTERPRET_OUTCOME,
   NEUTRAL_CAUSE,
   OUTCOME,
+  SLUG_PATTERN,
   VERDICT,
   interpretResult,
   parseAddedLines,
@@ -40,13 +41,32 @@ import {
 } from "./parse.mjs";
 import { filterDiffByGlob } from "./file-glob.mjs";
 import { DEFAULT_BRANDING } from "./branding.mjs";
-import { childEnvironment } from "./provider.mjs";
+import { readCriteria } from "./criteria.mjs";
+import { childEnvironment } from "./providers/secrets.mjs";
+import { invocationCost, invocationDuration, totalCost, totalDuration } from "./metrics.mjs";
+
+export {
+  formatDuration,
+  formatUsd,
+  invocationCost,
+  invocationDuration,
+  totalCost,
+  totalDuration,
+} from "./metrics.mjs";
 import { splitStreamJson } from "./streamsplit.mjs";
 
 // Every artifact a single agent invocation leaves behind is `<slug>.<suffix>`
 // under the run's temp dir, so CI's diagnostics upload and the local
 // `--keep-artifacts` directory hold byte-identical files for the same run.
 export function resultPath(tempDir, slug, suffix) {
+  if (
+    typeof slug !== "string" ||
+    !SLUG_PATTERN.test(slug) ||
+    typeof suffix !== "string" ||
+    !/^[a-z0-9]+(?:[.-][a-z0-9]+)*$/.test(suffix)
+  ) {
+    throw new Error("Invalid check artifact name");
+  }
   return path.join(tempDir, `${slug}.${suffix}`);
 }
 
@@ -115,9 +135,10 @@ export async function runClaude({
     schemaText,
     "--permission-mode",
     "dontAsk",
-    ...(toolsDisabled ?
-      ["--tools", "", "--strict-mcp-config"]
-    : ["--allowedTools", "Read", "Glob", "Grep", "Bash(git diff *)", "Bash(git show *)"]),
+    "--tools",
+    toolsDisabled ? "" : "Read,Glob,Grep",
+    "--strict-mcp-config",
+    ...(toolsDisabled ? [] : ["--allowedTools", "Read", "Glob", "Grep"]),
     ...(settingSources === null ? [] : ["--setting-sources", settingSources]),
     // `--settings` takes highest precedence and is merged over whatever
     // `--setting-sources` loaded. Local may pass a generated file here (a
@@ -139,19 +160,23 @@ export async function runClaude({
         providerEnv: provider?.envFor({ model, cluster, slug, suffix }) ?? {},
       }),
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
 
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", chunk => {
+    child.stdout.setEncoding("utf8").on("data", chunk => {
       stdout += chunk;
     });
-    child.stderr.on("data", chunk => {
+    child.stderr.setEncoding("utf8").on("data", chunk => {
       stderr += chunk;
     });
     child.on("error", error => resolve({ code: -1, stdout, stderr: `${stderr}${error.message}` }));
+    child.stdin.on("error", error => {
+      stderr += error.message;
+    });
     child.on("close", exitCode => resolve({ code: exitCode ?? -1, stdout, stderr }));
-    child.stdin.end(readFileSync(promptPath));
+    child.stdin.end(promptText);
   });
 
   // Flush the transcript first; everything downstream reads from the parsed
@@ -412,7 +437,7 @@ export function promptFor(
   check,
   { repoDir, diff, stat, historySection = null, productName = DEFAULT_BRANDING.productName },
 ) {
-  const criteria = readFileSync(check.criteriaPath ?? path.join(repoDir, check.path), "utf8");
+  const criteria = readCriteria(check, repoDir);
   return [
     `You are running the advisory ${productName} "${check.name}" on a pull request.`,
     "",
@@ -558,85 +583,6 @@ export async function evaluateCheck({
     cost: totalCost([normalizedResult.cost, retryResult.cost]),
     duration: totalDuration([normalizedResult.duration, retryResult.duration]),
   };
-}
-
-// Reads the provider-resolved cost off a finished agent invocation. runClaude
-// attaches it (see there): under Weave Router it is the committed per-session
-// total from the router's own telemetry, otherwise the CLI's client-reported
-// estimate. A direct passthrough -- every provider guarantees `cost` is either
-// null (lookup couldn't produce a number, or was never attempted) or a finite
-// number, so this never needs to re-validate that. Null is never collapsed to
-// 0, exactly as invocationDuration() does for a missing duration. The total is
-// summed across all agent phases by totalCost().
-export function invocationCost(invocation) {
-  return invocation.cost;
-}
-
-// Reads duration_ms off an agent invocation's parsed `cli` object. This
-// mirrors invocationCost so that partial failures still contribute
-// wall-clock time to the summary. Inlined rather than sharing a
-// metric-key helper: duration_ms is the only field this shape is used for.
-export function invocationDuration(invocation) {
-  const cli = invocation.cli;
-  if (cli === null) return null;
-  return typeof cli.duration_ms === "number" ? cli.duration_ms : null;
-}
-
-// Sums the numeric, finite values in `values`, treating `null` as "unknown"
-// rather than "zero": if any entry is null, the whole sum is unknown (null)
-// rather than silently reporting a partial total as if it were complete.
-// Non-numeric, non-null entries (undefined, NaN) are skipped -- those only
-// arise from an agent phase that legitimately didn't run and already
-// reports an explicit 0 elsewhere, not from a missing measurement.
-function sumFiniteNumbers(values) {
-  let sum = 0;
-  for (const v of values) {
-    if (v === null) return null;
-    if (typeof v === "number" && Number.isFinite(v)) sum += v;
-  }
-  return sum;
-}
-
-// Sums cost across the agent calls a single check ran. Accepts an array of
-// numeric cost values and returns the rounded-down USD total, or null
-// (unknown) if any contributing invocation's cost couldn't be read --
-// see sumFiniteNumbers().
-export function totalCost(values) {
-  const sum = sumFiniteNumbers(values);
-  if (sum === null) return null;
-  // Round to 4 dp -- dollars that small don't render meaningfully below two
-  // places anyway, but the aggregation needs extra precision so a dozen checks
-  // don't drift by a penny. The display formatter below rounds again to 2dp.
-  return Math.round(sum * 10000) / 10000;
-}
-
-// Sums duration across the agent calls a single check ran. Returns null
-// (unknown) if any contributing invocation's duration couldn't be read --
-// see sumFiniteNumbers().
-export function totalDuration(values) {
-  const sum = sumFiniteNumbers(values);
-  return sum === null ? null : Math.round(sum);
-}
-
-export function formatUsd(value) {
-  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return `$${value.toFixed(2)}`;
-}
-
-export function formatDuration(ms) {
-  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms <= 0) return "—";
-  if (ms < 1000) return `${ms}ms`;
-  const seconds = ms / 1000;
-  if (seconds < 60) {
-    const tenths = seconds.toFixed(1);
-    // toFixed(1) can round up to "60.0" at the boundary (e.g. 59995ms),
-    // which would render as "60.0s" instead of rolling into a minute.
-    return tenths === "60.0" ? "1m0s" : `${tenths}s`;
-  }
-  const totalSeconds = Math.round(seconds);
-  const minutes = Math.floor(totalSeconds / 60);
-  const remainder = totalSeconds % 60;
-  return `${minutes}m${remainder}s`;
 }
 
 // Runs `tasks` with at most `concurrency` in flight, preserving input order in

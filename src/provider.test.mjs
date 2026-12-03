@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { PROVIDER, childEnvironment, createProvider, parseProviderEnv } from "./provider.mjs";
-import { anthropicProvider } from "./providers/anthropic.mjs";
 import { clientReportedCost } from "./providers/client-cost.mjs";
-import { inheritProvider } from "./providers/inherit.mjs";
 
 describe("parseProviderEnv", () => {
   it("parses KEY=VALUE lines, skipping blanks and comments", () => {
@@ -43,9 +41,19 @@ describe("parseProviderEnv", () => {
 describe("childEnvironment", () => {
   it("drops, then overlays, then pins the automation initiator", () => {
     const env = childEnvironment({
-      baseEnv: { KEEP: "1", SECRET: "s", SHARED: "inherited", WEAVE_PROMPT_INITIATOR: "human" },
+      baseEnv: {
+        KEEP: "1",
+        SECRET: "s",
+        SHARED: "inherited",
+        Github_Token: "coordinator",
+        WEAVE_PROMPT_INITIATOR: "human",
+      },
       dropEnv: ["SECRET", "SHARED"],
-      providerEnv: { SHARED: "provider", WEAVE_PROMPT_INITIATOR: "provider" },
+      providerEnv: {
+        SHARED: "provider",
+        WEAVE_PROMPT_INITIATOR: "provider",
+        WEAVE_ROUTER_KEY: "coordinator",
+      },
     });
     assert.deepEqual(env, {
       KEEP: "1",
@@ -165,7 +173,7 @@ describe("client-reported cost", () => {
   });
 
   it("is what anthropic and inherit report, labelled as client-reported", async () => {
-    for (const provider of [anthropicProvider(), inheritProvider()]) {
+    for (const provider of [createProvider(PROVIDER.ANTHROPIC), createProvider(PROVIDER.INHERIT)]) {
       assert.equal(provider.costLabel, "client-reported cost");
       assert.deepEqual(
         await provider.resolveCost({ sessionId: "s", resultEvent: { total_cost_usd: 1.5 } }),

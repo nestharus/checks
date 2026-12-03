@@ -15,14 +15,11 @@ import {
 } from "./parse.mjs";
 import {
   evaluateCheck,
-  formatDuration,
-  formatUsd,
   normalize,
   promptFor,
+  resultPath,
   runClaude,
   runPool,
-  totalCost,
-  totalDuration,
   validateAndFinalize,
 } from "./runner.mjs";
 
@@ -195,6 +192,21 @@ function invoke(space, overrides = {}) {
 }
 
 describe("runClaude", () => {
+  it("requires a check slug and a file suffix for diagnostic artifacts", () => {
+    assert.equal(
+      resultPath("artifacts", "my-check", "run.json"),
+      path.join("artifacts", "my-check.run.json"),
+    );
+    assert.throws(
+      () => resultPath("artifacts", "My Check", "run.json"),
+      /Invalid check artifact name/,
+    );
+    assert.throws(
+      () => resultPath("artifacts", "my-check", "run/json"),
+      /Invalid check artifact name/,
+    );
+  });
+
   it("invokes the CLI with the stream-json review argv", async () => {
     const space = workspace();
     space.stream(successEvents({ verdict: VERDICT.PASS, reason: "fine" }));
@@ -215,7 +227,7 @@ describe("runClaude", () => {
     ]);
     assert.ok(argv.includes("dontAsk"));
     assert.ok(argv.includes("--allowedTools"));
-    assert.ok(argv.includes("Bash(git diff *)"));
+    assert.equal(argv[argv.indexOf("--tools") + 1], "Read,Glob,Grep");
     assert.ok(argv.includes("--no-session-persistence"));
     assert.ok(!argv.includes("--max-budget-usd"));
     assert.equal(invocation.code, 0);
@@ -248,12 +260,13 @@ describe("runClaude", () => {
       SCHEMA_TEXT,
       "--permission-mode",
       "dontAsk",
+      "--tools",
+      "Read,Glob,Grep",
+      "--strict-mcp-config",
       "--allowedTools",
       "Read",
       "Glob",
       "Grep",
-      "Bash(git diff *)",
-      "Bash(git show *)",
       "--setting-sources",
       "",
       "--no-session-persistence",
@@ -766,25 +779,6 @@ describe("evaluateCheck", () => {
     assert.equal(argv[argv.indexOf("--tools") + 1], "");
     assert.ok(argv.includes("--strict-mcp-config"));
     assert.ok(!argv.includes("--allowedTools"));
-  });
-});
-
-describe("cost and duration arithmetic", () => {
-  it("propagates an unknown component through a sum", () => {
-    assert.equal(totalCost([0.1, 0.2]), 0.3);
-    assert.equal(totalCost([0.1, null]), null);
-    assert.equal(totalDuration([100, 250]), 350);
-    assert.equal(totalDuration([null, 250]), null);
-  });
-
-  it("renders unknown metrics as an em dash", () => {
-    assert.equal(formatUsd(null), "—");
-    assert.equal(formatUsd(1.235), "$1.24");
-    assert.equal(formatDuration(null), "—");
-    assert.equal(formatDuration(0), "—");
-    assert.equal(formatDuration(450), "450ms");
-    assert.equal(formatDuration(59995), "1m0s");
-    assert.equal(formatDuration(90000), "1m30s");
   });
 });
 

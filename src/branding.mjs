@@ -10,7 +10,7 @@
 // markers already sitting on Weave PRs depend on them, so changing a default
 // is a migration, not a copy edit.
 
-import { SLUG_PATTERN } from "./parse.mjs";
+const MARKER_PREFIX_PATTERN = /^[a-z0-9-]+$/;
 
 export const DEFAULT_BRANDING = Object.freeze({
   // Names one check in agent prompts: `the advisory Weave Check "<name>"`.
@@ -43,7 +43,7 @@ export function brandingFrom(overrides = {}) {
   }
   // The prefix is interpolated into a regex and an HTML comment, so it gets
   // the same vocabulary as the slugs it precedes.
-  if (!SLUG_PATTERN.test(branding.markerPrefix)) {
+  if (!MARKER_PREFIX_PATTERN.test(branding.markerPrefix)) {
     throw new Error(
       `markerPrefix "${branding.markerPrefix}" must use only lowercase letters, digits, and hyphens`,
     );

@@ -19,8 +19,6 @@ import {
   SUPPORTED_CLUSTERS,
   SUPPORTED_INTELLIGENCE,
   VERDICT,
-  buildMatrix,
-  checkSetDigest,
   everyCheckReviewed,
   formatReviewedMarker,
   parseReviewedMarker,
@@ -33,10 +31,11 @@ import {
   OUTCOME,
   NEUTRAL_CAUSE,
   parseAddedLines,
-  parseCheckFile,
   parseStructuredOutput,
   validateResult,
 } from "./parse.mjs";
+import { checkSetDigest } from "./criteria.mjs";
+import { buildMatrix, parseCheckFile } from "./discover.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CHECKS_DIR = path.join(__dirname, "fixtures", "checks");

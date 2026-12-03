@@ -2,7 +2,7 @@
 // or as Markdown. Pure string functions, so the output is testable without a
 // TTY.
 
-import { formatDuration, formatUsd } from "./runner.mjs";
+import { formatDuration, formatUsd } from "./metrics.mjs";
 
 const ANSI = {
   bold: [1, 22],

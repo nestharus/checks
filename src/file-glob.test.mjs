@@ -36,6 +36,15 @@ describe("file globs", () => {
     }
   });
 
+  it("keeps character classes within a path segment", () => {
+    assert.equal(matchesFileGlob("docs/a.md", "docs/[a-z].md"), true);
+    assert.equal(matchesFileGlob("docs/z.md", "docs/[!a-c].md"), true);
+    assert.equal(matchesFileGlob("docs//.md", "docs/[!a-c].md"), false);
+    assert.equal(matchesFileGlob("docs/^.md", "docs/[^].md"), true);
+    assert.throws(() => validateFileGlob("docs/[z-a].md"), /character range/);
+    assert.throws(() => validateFileGlob("C:/docs/*.md"), /repository-relative/);
+  });
+
   it("limits diff and stat to matches", () => {
     const scoped = filterDiffByGlob(DIFF, "frontend/**");
     assert.match(scoped.diff, /frontend\/App\.jsx/);

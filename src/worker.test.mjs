@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 
-import { NEUTRAL_CAUSE, OUTCOME, RESULT_SCHEMA, checkSetDigest } from "./parse.mjs";
+import { NEUTRAL_CAUSE, OUTCOME, RESULT_SCHEMA } from "./parse.mjs";
+import { checkSetDigest } from "./criteria.mjs";
 import { appendMarker } from "./history.mjs";
 import { readWorkerConfig, runWorker } from "./worker.mjs";
 
