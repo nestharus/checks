@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { filterDiffByGlob, matchesFileGlob, validateFileGlob } from "./file-glob.mjs";
+import { createCheckQueue } from "./worker/queue.mjs";
 
 const DIFF = `diff --git a/frontend/App.jsx b/frontend/App.jsx
 index 1111111..2222222 100644
@@ -43,6 +44,51 @@ describe("file globs", () => {
     assert.equal(matchesFileGlob("docs/^.md", "docs/[^].md"), true);
     assert.throws(() => validateFileGlob("docs/[z-a].md"), /character range/);
     assert.throws(() => validateFileGlob("C:/docs/*.md"), /repository-relative/);
+  });
+
+  it("recognizes both character class negation prefixes", () => {
+    for (const pattern of ["docs/[^a].md", "docs/[!a].md"]) {
+      assert.equal(matchesFileGlob("docs/b.md", pattern), true);
+      assert.equal(matchesFileGlob("docs/a.md", pattern), false);
+      assert.equal(matchesFileGlob("docs/^.md", pattern), true);
+      assert.equal(matchesFileGlob("docs//.md", pattern), false);
+    }
+    assert.equal(matchesFileGlob("docs/b.md", "docs/[^].md"), true);
+  });
+
+  it("treats non-leading carets and initial closing brackets as literal members", () => {
+    assert.equal(matchesFileGlob("docs/^.md", "docs/[a^].md"), true);
+    assert.equal(matchesFileGlob("docs/a.md", "docs/[a^].md"), true);
+    assert.equal(matchesFileGlob("docs/b.md", "docs/[a^].md"), false);
+    assert.equal(matchesFileGlob("docs/].md", "docs/[]a].md"), true);
+    assert.equal(matchesFileGlob("docs/a.md", "docs/[]a].md"), true);
+    assert.equal(matchesFileGlob("docs/b.md", "docs/[]a].md"), false);
+    for (const pattern of ["docs/[!]].md", "docs/[^]].md"]) {
+      assert.equal(matchesFileGlob("docs/].md", pattern), false);
+      assert.equal(matchesFileGlob("docs/b.md", pattern), true);
+    }
+  });
+
+  it("scopes queued checks using caret-negated character classes", () => {
+    const diff = ["a", "b"]
+      .map(
+        name =>
+          `diff --git a/docs/${name}.md b/docs/${name}.md\n--- a/docs/${name}.md\n+++ b/docs/${name}.md\n@@ -1 +1 @@\n-old\n+new\n`,
+      )
+      .join("");
+    const queue = createCheckQueue({
+      checks: [{ slug: "docs", files: "docs/[^a].md" }],
+      diff,
+      stat: "",
+      fullDiff: diff,
+      fullStat: "",
+      concurrency: 1,
+    });
+    const scope = queue.checkScopes.get("docs");
+    assert.match(scope.diff, /docs\/b\.md/);
+    assert.doesNotMatch(scope.diff, /docs\/a\.md/);
+    assert.match(scope.fullDiff, /docs\/b\.md/);
+    assert.doesNotMatch(scope.fullDiff, /docs\/a\.md/);
   });
 
   it("limits diff and stat to matches", () => {

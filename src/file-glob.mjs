@@ -2,7 +2,7 @@
 //
 // Supported glob syntax: `*` matches within one path segment, `**` matches
 // across path separators, `?` matches one non-separator character, and
-// `[abc]`/`[!abc]` match one character. Paths and patterns use `/` separators.
+// `[abc]`/`[!abc]`/`[^abc]` match one character. Paths and patterns use `/` separators.
 
 function tokenize(pattern) {
   if (typeof pattern !== "string" || pattern.trim() === "") {
@@ -31,18 +31,29 @@ function tokenize(pattern) {
     } else if (character === "?") {
       tokens.push({ type: "character" });
     } else if (character === "[") {
-      const close = pattern.indexOf("]", index + 1);
-      const contents = pattern.slice(index + 1, close === -1 ? undefined : close);
-      if (close === -1 || contents.includes("[")) {
+      const prefix = pattern[index + 1];
+      const negated = prefix === "!" || prefix === "^";
+      const memberStart = index + (negated ? 2 : 1);
+      let close = pattern.indexOf("]", memberStart);
+      // A closing bracket at the start of a class is a literal member if
+      // another closing bracket terminates the class.
+      if (close === memberStart) {
+        const nextClose = pattern.indexOf("]", close + 1);
+        if (nextClose !== -1 && !/[[/]/.test(pattern.slice(close + 1, nextClose))) {
+          close = nextClose;
+        }
+      }
+      const members = pattern.slice(memberStart, close === -1 ? undefined : close);
+      if (close === -1 || members.includes("[")) {
         throw new Error("files glob has an unclosed character class");
       }
-      const negated = contents.startsWith("!");
-      const members = negated ? contents.slice(1) : contents;
-      if (members === "") throw new Error("files glob has an empty character class");
+      if (members === "" && prefix !== "^") {
+        throw new Error("files glob has an empty character class");
+      }
       if (members.includes("/")) throw new Error("files glob character classes cannot include /");
       try {
         const matcher = new RegExp(
-          "[" + (negated ? "^" : "") + members.replaceAll("^", "\\^") + "]",
+          "[" + (negated ? "^" : "") + members.replaceAll("^", "\\^").replaceAll("]", "\\]") + "]",
         );
         tokens.push({ type: "class", matcher });
       } catch {
